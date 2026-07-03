@@ -2,6 +2,11 @@ require('dotenv').config();
 const { Telegraf, Markup } = require('telegraf');
 
 const bot = new Telegraf(process.env.TELEGRAM_TOKEN);
+const PAYMENT_TOKEN = process.env.PAYMENT_TOKEN || '';
+
+function paymentsEnabled() {
+  return Boolean(PAYMENT_TOKEN);
+}
 
 /** Хто писав боту — для /list і розсилки /write (скидається при перезапуску). */
 /** @type {Map<number, { username: string | null; first_name: string }>} */
@@ -232,7 +237,7 @@ bot.on('contact', async (ctx) => {
   if (c.user_id != null && c.user_id !== ctx.from.id) {
     await ctx.reply('Надішли **свій** номер кнопкою «Поділитися контактом».', {
       parse_mode: 'Markdown',
-      ...bottomMenuReplyKeyboard(),
+      ...bottomMenuReplyKeyboard({ userId: ctx.from.id }),
     });
     return;
   }
@@ -240,7 +245,7 @@ bot.on('contact', async (ctx) => {
   const norm = normalizePhoneDigits(c.phone_number);
   await ctx.reply(
     `✅ Номер **${norm}** збережено **у бота** — тебе можна викликати в **PvP за телефоном** (іншому гравцю номер не надсилай).\nКоманди PvP **не в меню** — лише текстом: \`/pvp …\``,
-    { parse_mode: 'Markdown', ...bottomMenuReplyKeyboard() }
+    { parse_mode: 'Markdown', ...bottomMenuReplyKeyboard({ userId: ctx.from.id }) }
   );
 });
 
@@ -1301,6 +1306,17 @@ const SHOP_PACKS = [
   { id: 'pack_gold', name: 'Золотий пак', price: 890 },
 ];
 
+/** Преміум-паки за реальні гроші (Telegram Payments). */
+const SHOP_PREMIUM_PACKS = [
+  {
+    id: 'pack_legends_usd',
+    playerIds: ['pl_star_messi', 'pl_star_ronaldo'],
+    priceUsd: 3,
+  },
+];
+
+const DONATE_AMOUNTS_USD = [2, 3, 5, 10];
+
 function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -1368,11 +1384,308 @@ const REGULATION_KICKS = REGULATION_PENALTIES * 2;
 
 function getWallet(userId) {
   if (!userWallet.has(userId)) {
-    userWallet.set(userId, { coins: 30, inventory: {}, squad: {} });
+    userWallet.set(userId, { coins: 30, inventory: {}, squad: {}, lang: null });
   }
   const w = userWallet.get(userId);
   if (!w.squad) w.squad = {};
+  if (w.lang === undefined) w.lang = null;
   return w;
+}
+
+function getLang(userId) {
+  if (userId == null) return null;
+  return getWallet(userId).lang;
+}
+
+function setLang(userId, lang) {
+  getWallet(userId).lang = lang;
+}
+
+const I18N = {
+  uk: {
+    friend_default: 'друже',
+    lang_pick_title:
+      '🌐 **Обери мову**\n\n🇺🇦 Українська · 🇬🇧 English · 🇨🇳 中文',
+    start_caption:
+      'Привіт, {name}! Міні-гра «Фіфа» — матч проти бота ({turns} ходів ≈ 90 хв).\n\n' +
+      '**Матч:** /fifa, кнопка «▶️ Матч» знизу або інлайн «Новий матч»\n' +
+      '**Пенальті:** /penalty\n' +
+      '**Магазин:** /shop (паки й сувеніри) · **Склад:** /sklad\n' +
+      '**Турнір:** «🏆 Турнір» знизу, інлайн або /tournament\n' +
+      '**Цепочка:** «🔗 Цепочка» — daily (усім) та vip (закрита; доступ — /can)\n' +
+      '**Чемпіонат / карʼєра:** «📊 Чемпіонат» або /championship — клуб, гравець, тренер або агент\n' +
+      'Зупинити: /fifa_stop, /penalty_stop, /tournament_stop, /league_stop\n\n' +
+      '🔖 У інлайн-меню: **режим карʼєри** та **❓ Режими карʼєри**.\n\n' +
+      '🔽 **Кнопки меню знизу** — швидкий доступ (наступне повідомлення).',
+    menu_title:
+      'Обери дію.\n_Інлайн зверху_: режим (**клуб / гравець / тренер / агент**) та **❓ Режими карʼєри**.',
+    menu_title_short:
+      'Головне меню:\n_Зверху_: активний режим (**клуб** / **гравець** / **тренер** / **агент**) та довідка **❓ Режими карʼєри**.',
+    bottom_menu_hint: '⌨️ Меню знизу екрана:',
+    menu_new_match: '▶️ Новий матч',
+    menu_tournament: '🏆 Турнір (сітка)',
+    menu_league: '📊 Чемпіонат (ліга)',
+    menu_coach: '🎧 Офіс тренера',
+    menu_agent: '🤝 Офіс агента',
+    menu_chain: '🔗 Цепочка нагород',
+    menu_shop: '🛒 Магазин',
+    menu_squad: '👥 Склад команди',
+    menu_penalty: '🥅 Пенальті',
+    menu_donate: '💝 Підтримати розробника',
+    menu_modes_help: '❓ Режими карʼєри',
+    menu_mode_club: '🏟 Режим: клуб',
+    menu_mode_player: '👤 Режим: гравець',
+    menu_mode_coach: '🎧 Режим: тренер',
+    menu_mode_agent: '🤝 Режим: агент',
+    reply_menu: '📋 Меню',
+    reply_match: '▶️ Матч',
+    reply_tournament: '🏆 Турнір',
+    reply_league: '📊 Чемпіонат',
+    reply_coach: '🎧 Тренер',
+    reply_agent: '🤝 Агент',
+    reply_chain: '🔗 Цепочка',
+    reply_shop: '🛒 Магазин',
+    reply_squad: '👥 Склад',
+    reply_penalty: '🥅 Пенальті',
+    reply_trade: '🔄 Обмін гравцями',
+    shop_title: '🛒 **Магазин**',
+    shop_balance: 'Твій баланс: **{coins}** 🪙',
+    shop_pick: 'Обери товар:',
+    shop_packs_header: '—— Паки (рандом гравець) ——',
+    shop_premium_header: '—— Преміум-паки ($) ——',
+    shop_souvenirs_header: '—— Сувеніри ——',
+    shop_close: '🔙 Закрити',
+    pack_bronze: 'Бронзовий пак',
+    pack_silver: 'Срібний пак',
+    pack_gold: 'Золотий пак',
+    pack_legends: 'Messi + Ronaldo',
+    donate_intro: '💝 **Підтримати розробника**\n\nОбери суму донату ($2–$10):',
+    donate_title: 'Донат ${amount}',
+    donate_desc: 'Дякуємо за підтримку розробки бота!',
+    pack_legends_title: 'Пак Messi + Ronaldo',
+    pack_legends_desc: 'Отримай Ліонеля Месі та Кріштіану Роналду у свій склад.',
+    payment_thanks_donate: '🙏 Дякуємо за донат! Ти підтримав розробку бота.',
+    payment_legends_received: '⭐ **Пак легенд отримано!**\n{players}\n/sklad',
+    payment_legends_already: 'У тебе вже є: {players}. Додано **{coins}** 🪙 бонусом.',
+    payments_unavailable: 'Оплата тимчасово недоступна.',
+    back: '🔙 Назад',
+    lang_changed: '✅ Мову змінено.',
+  },
+  en: {
+    friend_default: 'friend',
+    lang_pick_title:
+      '🌐 **Choose language**\n\n🇺🇦 Українська · 🇬🇧 English · 🇨🇳 中文',
+    start_caption:
+      'Hi, {name}! Mini-game «FIFA» — match vs bot ({turns} turns ≈ 90 min).\n\n' +
+      '**Match:** /fifa, bottom «▶️ Match» or inline «New match»\n' +
+      '**Penalties:** /penalty\n' +
+      '**Shop:** /shop (packs & souvenirs) · **Squad:** /sklad\n' +
+      '**Tournament:** bottom «🏆 Tournament», inline or /tournament\n' +
+      '**Reward chain:** «🔗 Chain» — daily (everyone) & vip (restricted; access via /can)\n' +
+      '**League / career:** «📊 League» or /championship — club, player, coach or agent\n' +
+      'Stop: /fifa_stop, /penalty_stop, /tournament_stop, /league_stop\n\n' +
+      '🔖 Inline menu: **career mode** & **❓ Career modes**.\n\n' +
+      '🔽 **Bottom menu buttons** — quick access (next message).',
+    menu_title:
+      'Choose an action.\n_Inline above_: mode (**club / player / coach / agent**) & **❓ Career modes**.',
+    menu_title_short:
+      'Main menu:\n_Above_: active mode (**club** / **player** / **coach** / **agent**) & **❓ Career modes**.',
+    bottom_menu_hint: '⌨️ Bottom screen menu:',
+    menu_new_match: '▶️ New match',
+    menu_tournament: '🏆 Tournament (bracket)',
+    menu_league: '📊 League (table)',
+    menu_coach: '🎧 Coach office',
+    menu_agent: '🤝 Agent office',
+    menu_chain: '🔗 Reward chain',
+    menu_shop: '🛒 Shop',
+    menu_squad: '👥 Squad',
+    menu_penalty: '🥅 Penalties',
+    menu_donate: '💝 Support developer',
+    menu_modes_help: '❓ Career modes',
+    menu_mode_club: '🏟 Mode: club',
+    menu_mode_player: '👤 Mode: player',
+    menu_mode_coach: '🎧 Mode: coach',
+    menu_mode_agent: '🤝 Mode: agent',
+    reply_menu: '📋 Menu',
+    reply_match: '▶️ Match',
+    reply_tournament: '🏆 Tournament',
+    reply_league: '📊 League',
+    reply_coach: '🎧 Coach',
+    reply_agent: '🤝 Agent',
+    reply_chain: '🔗 Chain',
+    reply_shop: '🛒 Shop',
+    reply_squad: '👥 Squad',
+    reply_penalty: '🥅 Penalties',
+    reply_trade: '🔄 Player trade',
+    shop_title: '🛒 **Shop**',
+    shop_balance: 'Your balance: **{coins}** 🪙',
+    shop_pick: 'Choose an item:',
+    shop_packs_header: '—— Packs (random player) ——',
+    shop_premium_header: '—— Premium packs ($) ——',
+    shop_souvenirs_header: '—— Souvenirs ——',
+    shop_close: '🔙 Close',
+    pack_bronze: 'Bronze pack',
+    pack_silver: 'Silver pack',
+    pack_gold: 'Gold pack',
+    pack_legends: 'Messi + Ronaldo',
+    donate_intro: '💝 **Support the developer**\n\nChoose donation amount ($2–$10):',
+    donate_title: 'Donation ${amount}',
+    donate_desc: 'Thank you for supporting bot development!',
+    pack_legends_title: 'Messi + Ronaldo pack',
+    pack_legends_desc: 'Get Lionel Messi and Cristiano Ronaldo in your squad.',
+    payment_thanks_donate: '🙏 Thank you for your donation! You supported the bot.',
+    payment_legends_received: '⭐ **Legends pack received!**\n{players}\n/sklad',
+    payment_legends_already: 'You already have: {players}. Bonus **{coins}** 🪙 added.',
+    payments_unavailable: 'Payments are temporarily unavailable.',
+    back: '🔙 Back',
+    lang_changed: '✅ Language changed.',
+  },
+  zh: {
+    friend_default: '朋友',
+    lang_pick_title:
+      '🌐 **选择语言**\n\n🇺🇦 Українська · 🇬🇧 English · 🇨🇳 中文',
+    start_caption:
+      '你好，{name}！迷你游戏「FIFA」—— 与机器人对战（{turns} 回合 ≈ 90 分钟）。\n\n' +
+      '**比赛：** /fifa，底部「▶️ 比赛」或内联「新比赛」\n' +
+      '**点球：** /penalty\n' +
+      '**商店：** /shop（卡包和纪念品）· **阵容：** /sklad\n' +
+      '**锦标赛：** 底部「🏆 锦标赛」、内联或 /tournament\n' +
+      '**奖励链：** 「🔗 奖励链」—— daily（所有人）和 vip（受限；通过 /can 获取）\n' +
+      '**联赛 / 生涯：** 「📊 联赛」或 /championship —— 俱乐部、球员、教练或经纪人\n' +
+      '停止：/fifa_stop, /penalty_stop, /tournament_stop, /league_stop\n\n' +
+      '🔖 内联菜单：**生涯模式** 和 **❓ 生涯模式说明**。\n\n' +
+      '🔽 **底部菜单按钮** —— 快捷访问（下一条消息）。',
+    menu_title:
+      '选择操作。\n_上方内联_：模式（**俱乐部 / 球员 / 教练 / 经纪人**）和 **❓ 生涯模式说明**。',
+    menu_title_short:
+      '主菜单：\n_上方_：当前模式（**俱乐部** / **球员** / **教练** / **经纪人**）和 **❓ 生涯模式说明**。',
+    bottom_menu_hint: '⌨️ 底部屏幕菜单：',
+    menu_new_match: '▶️ 新比赛',
+    menu_tournament: '🏆 锦标赛（淘汰赛）',
+    menu_league: '📊 联赛（积分榜）',
+    menu_coach: '🎧 教练办公室',
+    menu_agent: '🤝 经纪人办公室',
+    menu_chain: '🔗 奖励链',
+    menu_shop: '🛒 商店',
+    menu_squad: '👥 阵容',
+    menu_penalty: '🥅 点球',
+    menu_donate: '💝 支持开发者',
+    menu_modes_help: '❓ 生涯模式说明',
+    menu_mode_club: '🏟 模式：俱乐部',
+    menu_mode_player: '👤 模式：球员',
+    menu_mode_coach: '🎧 模式：教练',
+    menu_mode_agent: '🤝 模式：经纪人',
+    reply_menu: '📋 菜单',
+    reply_match: '▶️ 比赛',
+    reply_tournament: '🏆 锦标赛',
+    reply_league: '📊 联赛',
+    reply_coach: '🎧 教练',
+    reply_agent: '🤝 经纪人',
+    reply_chain: '🔗 奖励链',
+    reply_shop: '🛒 商店',
+    reply_squad: '👥 阵容',
+    reply_penalty: '🥅 点球',
+    reply_trade: '🔄 球员交换',
+    shop_title: '🛒 **商店**',
+    shop_balance: '你的余额：**{coins}** 🪙',
+    shop_pick: '选择商品：',
+    shop_packs_header: '—— 卡包（随机球员）——',
+    shop_premium_header: '—— 高级卡包 ($) ——',
+    shop_souvenirs_header: '—— 纪念品 ——',
+    shop_close: '🔙 关闭',
+    pack_bronze: '青铜卡包',
+    pack_silver: '白银卡包',
+    pack_gold: '黄金卡包',
+    pack_legends: 'Messi + Ronaldo',
+    donate_intro: '💝 **支持开发者**\n\n选择捐赠金额（$2–$10）：',
+    donate_title: '捐赠 ${amount}',
+    donate_desc: '感谢你对 bot 开发的支持！',
+    pack_legends_title: 'Messi + Ronaldo 卡包',
+    pack_legends_desc: '获得 Lionel Messi 和 Cristiano Ronaldo 加入你的阵容。',
+    payment_thanks_donate: '🙏 感谢捐赠！你支持了 bot 的开发。',
+    payment_legends_received: '⭐ **传奇卡包已收到！**\n{players}\n/sklad',
+    payment_legends_already: '你已有：{players}。奖励 **{coins}** 🪙 已添加。',
+    payments_unavailable: '支付暂时不可用。',
+    back: '🔙 返回',
+    lang_changed: '✅ 语言已更改。',
+  },
+};
+
+function t(userId, key, vars = {}) {
+  const lang = getLang(userId) || 'uk';
+  let s = I18N[lang]?.[key] ?? I18N.uk[key] ?? key;
+  for (const [k, v] of Object.entries(vars)) {
+    s = s.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v));
+  }
+  return s;
+}
+
+function replyKeyRegex(key) {
+  const parts = ['uk', 'en', 'zh'].map((l) =>
+    String(I18N[l][key] || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  );
+  return new RegExp(`^(${parts.join('|')})$`);
+}
+
+function packDisplayName(userId, packId) {
+  if (packId === 'pack_bronze') return t(userId, 'pack_bronze');
+  if (packId === 'pack_silver') return t(userId, 'pack_silver');
+  if (packId === 'pack_gold') return t(userId, 'pack_gold');
+  const pk = SHOP_PACKS.find((p) => p.id === packId);
+  return pk?.name || packId;
+}
+
+function languageKeyboard() {
+  return Markup.inlineKeyboard([
+    [Markup.button.callback('🇺🇦 Ukraine', 'lang:uk')],
+    [Markup.button.callback('🇬🇧 English', 'lang:en')],
+    [Markup.button.callback('🇨🇳 Chinese', 'lang:zh')],
+  ]);
+}
+
+async function sendUsdInvoice(ctx, { title, description, payload, amountUsd }) {
+  if (!paymentsEnabled()) {
+    await ctx.reply(t(ctx.from.id, 'payments_unavailable'));
+    return;
+  }
+  await ctx.replyWithInvoice({
+    title,
+    description,
+    payload,
+    provider_token: PAYMENT_TOKEN,
+    currency: 'USD',
+    prices: [{ label: title, amount: Math.round(amountUsd * 100) }],
+  });
+}
+
+async function showLanguagePicker(ctx) {
+  await ctx.reply(I18N.uk.lang_pick_title, {
+    parse_mode: 'Markdown',
+    ...languageKeyboard(),
+  });
+}
+
+async function showMainMenuStart(ctx) {
+  const userId = ctx.from.id;
+  const name = ctx.from.first_name || t(userId, 'friend_default');
+  await ctx.reply(t(userId, 'start_caption', { name, turns: MAX_TURNS }), {
+    parse_mode: 'Markdown',
+    ...mainMenuKeyboard(userId),
+  });
+  await ctx.reply(t(userId, 'bottom_menu_hint'), bottomMenuReplyKeyboard({ userId }));
+}
+
+function donateKeyboard(userId) {
+  const rows = DONATE_AMOUNTS_USD.map((amt) => [
+    Markup.button.callback(`💝 $${amt}`, `donate:pay:${amt}`),
+  ]);
+  rows.push([Markup.button.callback(t(userId, 'back'), 'donate:close')]);
+  return Markup.inlineKeyboard(rows);
+}
+
+function formatShopMessage(userId) {
+  const w = getWallet(userId);
+  return `${t(userId, 'shop_title')}\n${t(userId, 'shop_balance', { coins: w.coins })}\n${t(userId, 'shop_pick')}`;
 }
 
 function addCoins(userId, delta) {
@@ -2144,17 +2457,34 @@ function formatSklad(userId) {
   return lines.join('\n');
 }
 
-function shopKeyboard() {
+function shopKeyboard(userId) {
   const rows = [];
-  rows.push([Markup.button.callback('—— Паки (рандом гравець) ——', 'shop:nop')]);
+  rows.push([Markup.button.callback(t(userId, 'shop_packs_header'), 'shop:nop')]);
   for (const pk of SHOP_PACKS) {
-    rows.push([Markup.button.callback(`📦 ${pk.name} — ${pk.price} 🪙`, `shop:pack:${pk.id}`)]);
+    rows.push([
+      Markup.button.callback(
+        `📦 ${packDisplayName(userId, pk.id)} — ${pk.price} 🪙`,
+        `shop:pack:${pk.id}`
+      ),
+    ]);
   }
-  rows.push([Markup.button.callback('—— Сувеніри ——', 'shop:nop')]);
+  if (paymentsEnabled()) {
+    rows.push([Markup.button.callback(t(userId, 'shop_premium_header'), 'shop:nop')]);
+    for (const pk of SHOP_PREMIUM_PACKS) {
+      rows.push([
+        Markup.button.callback(
+          `⭐ ${t(userId, 'pack_legends')} — $${pk.priceUsd}`,
+          `shop:usd:${pk.id}`
+        ),
+      ]);
+    }
+    rows.push([Markup.button.callback(t(userId, 'menu_donate'), 'donate:menu')]);
+  }
+  rows.push([Markup.button.callback(t(userId, 'shop_souvenirs_header'), 'shop:nop')]);
   for (const item of SHOP_ITEMS) {
     rows.push([Markup.button.callback(`${item.name} — ${item.price} 🪙`, `shop:buy:${item.id}`)]);
   }
-  rows.push([Markup.button.callback('🔙 Закрити', 'shop:close')]);
+  rows.push([Markup.button.callback(t(userId, 'shop_close'), 'shop:close')]);
   return Markup.inlineKeyboard(rows);
 }
 
@@ -2474,28 +2804,31 @@ function mainMenuKeyboard(userId) {
     const cm = getCareerMode(userId);
     const badge =
       cm === 'club'
-        ? '🏟 Режим: клуб'
+        ? t(userId, 'menu_mode_club')
         : cm === 'player'
-          ? '👤 Режим: гравець'
+          ? t(userId, 'menu_mode_player')
           : cm === 'coach'
-            ? '🎧 Режим: тренер'
-            : '🤝 Режим: агент';
+            ? t(userId, 'menu_mode_coach')
+            : t(userId, 'menu_mode_agent');
     rows.push([Markup.button.callback(badge, 'menu:mode_tip')]);
-    rows.push([Markup.button.callback('❓ Режими карʼєри', 'menu:modes_help')]);
+    rows.push([Markup.button.callback(t(userId, 'menu_modes_help'), 'menu:modes_help')]);
   }
   rows.push(
-    [Markup.button.callback('▶️ Новий матч', 'fifa:new')],
-    [Markup.button.callback('🏆 Турнір (сітка)', 'tour:menu')],
-    [Markup.button.callback('📊 Чемпіонат (ліга)', 'league:menu')],
-    [Markup.button.callback('🎧 Офіс тренера', 'coach:menu')],
-    [Markup.button.callback('🤝 Офіс агента', 'agent:menu')],
-    [Markup.button.callback('🔗 Цепочка нагород', 'chain:menu')],
+    [Markup.button.callback(t(userId, 'menu_new_match'), 'fifa:new')],
+    [Markup.button.callback(t(userId, 'menu_tournament'), 'tour:menu')],
+    [Markup.button.callback(t(userId, 'menu_league'), 'league:menu')],
+    [Markup.button.callback(t(userId, 'menu_coach'), 'coach:menu')],
+    [Markup.button.callback(t(userId, 'menu_agent'), 'agent:menu')],
+    [Markup.button.callback(t(userId, 'menu_chain'), 'chain:menu')],
     [
-      Markup.button.callback('🥅 Пенальті', 'pen:new'),
-      Markup.button.callback('🛒 Магазин', 'shop:open'),
+      Markup.button.callback(t(userId, 'menu_penalty'), 'pen:new'),
+      Markup.button.callback(t(userId, 'menu_shop'), 'shop:open'),
     ],
-    [Markup.button.callback('👥 Склад команди', 'sklad:open')]
+    [Markup.button.callback(t(userId, 'menu_squad'), 'sklad:open')]
   );
+  if (paymentsEnabled()) {
+    rows.push([Markup.button.callback(t(userId, 'menu_donate'), 'donate:menu')]);
+  }
   return Markup.inlineKeyboard(rows);
 }
 
@@ -2504,17 +2837,19 @@ function mainMenuKeyboard(userId) {
  * @param {{ prependContactRequest?: boolean }} [opts] — для /pvp_contact: перший рядок «поділитися номером», далі завжди «📋 Меню» й решта.
  */
 function bottomMenuReplyKeyboard(opts = {}) {
+  const userId = opts.userId;
   const prependContactRequest = Boolean(opts.prependContactRequest);
   const rows = [
-    ['📋 Меню'],
-    ['▶️ Матч', '🏆 Турнір'],
-    ['📊 Чемпіонат', '🎧 Тренер'],
-    ['🤝 Агент'],
-    ['🔗 Цепочка'],
-    ['🛒 Магазин', '👥 Склад'],
-    ['🥅 Пенальті'],
+    [t(userId, 'reply_menu')],
+    [t(userId, 'reply_match'), t(userId, 'reply_tournament')],
+    [t(userId, 'reply_league'), t(userId, 'reply_coach')],
+    [t(userId, 'reply_agent')],
+    [t(userId, 'reply_chain')],
+    [t(userId, 'reply_shop'), t(userId, 'reply_squad')],
+    [t(userId, 'reply_penalty')],
   ];
-  if (transferExchangeEnabled) rows.push(['🔄 Обмін гравцями']);
+  if (paymentsEnabled()) rows.push([t(userId, 'menu_donate')]);
+  if (transferExchangeEnabled) rows.push([t(userId, 'reply_trade')]);
   if (prependContactRequest) {
     return Markup.keyboard([[Markup.button.contactRequest('📱 Поділитися номером')], ...rows]).resize();
   }
@@ -2526,7 +2861,7 @@ async function broadcastBottomMenuToKnownUsers(telegram, text) {
   let fail = 0;
   for (const id of knownUsersById.keys()) {
     try {
-      await telegram.sendMessage(id, text, { parse_mode: 'Markdown', ...bottomMenuReplyKeyboard() });
+      await telegram.sendMessage(id, text, { parse_mode: 'Markdown', ...bottomMenuReplyKeyboard({ userId: id }) });
       ok += 1;
     } catch {
       fail += 1;
@@ -3487,86 +3822,102 @@ async function handleTournamentMenu(ctx) {
 }
 
 bot.start(async (ctx) => {
-  const name = ctx.from.first_name || 'друже';
   getWallet(ctx.from.id);
-  const caption =
-    `Привіт, ${name}! Міні-гра «Фіфа» — матч проти бота (${MAX_TURNS} ходів ≈ 90 хв).\n\n` +
-    '**Матч:** /fifa, кнопка «▶️ Матч» знизу або інлайн «Новий матч»\n' +
-    '**Пенальті:** /penalty\n' +
-    '**Магазин:** /shop (паки й сувеніри) · **Склад:** /sklad\n' +
-    '**Турнір:** «🏆 Турнір» знизу, інлайн або /tournament\n' +
-    '**Цепочка:** «🔗 Цепочка» — daily (усім) та vip (закрита; доступ — /can). Адмін: <code>/can username vip</code>\n' +
-    '**Чемпіонат / карʼєра:** «📊 Чемпіонат» або /championship — клуб (ліга), гравець (20 сезонів), **тренер** або **агент** (офіси через меню знизу): перемикання **/swap** (клуб → гравець → тренер → агент)\n' +
-    'Зупинити: /fifa_stop, /penalty_stop, /tournament_stop, /league_stop (ліга чи карʼєра гравця залежно від режиму)\n\n' +
-    'Захист у матчі: «Відбір», «Блок», «Пресинг» або /tackle, /block, /mark.\n\n' +
-    '🔖 У інлайн-меню зверху: **режим карʼєри** (клуб / гравець / тренер / агент) та **❓ Режими карʼєри**.\n\n' +
-    '🔽 **Кнопки меню знизу** — швидкий доступ (наступне повідомлення).';
-  await ctx.reply(caption, {
-    parse_mode: 'Markdown',
-    ...mainMenuKeyboard(ctx.from.id),
-  });
-  await ctx.reply('⌨️ Меню знизу екрана:', bottomMenuReplyKeyboard());
+  if (!getLang(ctx.from.id)) {
+    await showLanguagePicker(ctx);
+    return;
+  }
+  await showMainMenuStart(ctx);
+});
+
+bot.action(/^lang:(uk|en|zh)$/, async (ctx) => {
+  await ctx.answerCbQuery();
+  setLang(ctx.from.id, ctx.match[1]);
+  try {
+    await ctx.deleteMessage();
+  } catch {
+    /* ignore */
+  }
+  await showMainMenuStart(ctx);
+});
+
+bot.command('language', async (ctx) => {
+  await showLanguagePicker(ctx);
 });
 
 bot.command('menu', async (ctx) => {
-  await ctx.reply(
-    'Обери дію.\n_Інлайн зверху_: режим (**клуб / гравець / тренер / агент**) та **❓ Режими карʼєри**.',
-    { parse_mode: 'Markdown', ...mainMenuKeyboard(ctx.from.id) }
-  );
-  await ctx.reply('⌨️ Меню знизу екрана:', bottomMenuReplyKeyboard());
+  if (!getLang(ctx.from.id)) {
+    await showLanguagePicker(ctx);
+    return;
+  }
+  await ctx.reply(t(ctx.from.id, 'menu_title'), {
+    parse_mode: 'Markdown',
+    ...mainMenuKeyboard(ctx.from.id),
+  });
+  await ctx.reply(t(ctx.from.id, 'bottom_menu_hint'), bottomMenuReplyKeyboard({ userId: ctx.from.id }));
 });
 
-bot.hears(/^📋 Меню$/, async (ctx) => {
-  await ctx.reply(
-    'Головне меню:\n_Зверху_: активний режим (**клуб** / **гравець** / **тренер** / **агент**) та довідка **❓ Режими карʼєри**.',
-    { parse_mode: 'Markdown', ...mainMenuKeyboard(ctx.from.id) }
-  );
-  await ctx.reply('⌨️ Меню знизу екрана:', bottomMenuReplyKeyboard());
+bot.hears(replyKeyRegex('reply_menu'), async (ctx) => {
+  if (!getLang(ctx.from.id)) {
+    await showLanguagePicker(ctx);
+    return;
+  }
+  await ctx.reply(t(ctx.from.id, 'menu_title_short'), {
+    parse_mode: 'Markdown',
+    ...mainMenuKeyboard(ctx.from.id),
+  });
+  await ctx.reply(t(ctx.from.id, 'bottom_menu_hint'), bottomMenuReplyKeyboard({ userId: ctx.from.id }));
 });
 
-bot.hears(/^▶️ Матч$/, async (ctx) => {
+bot.hears(replyKeyRegex('reply_match'), async (ctx) => {
   await handleFifaStart(ctx);
 });
 
-bot.hears(/^🏆 Турнір$/, async (ctx) => {
+bot.hears(replyKeyRegex('reply_tournament'), async (ctx) => {
   await showTournamentPanel(ctx);
 });
 
-bot.hears(/^📊 Чемпіонат$/, async (ctx) => {
+bot.hears(replyKeyRegex('reply_league'), async (ctx) => {
   await showLeaguePanel(ctx);
 });
 
-bot.hears(/^🎧 Тренер$/, async (ctx) => {
+bot.hears(replyKeyRegex('reply_coach'), async (ctx) => {
   await openCoachOfficeOrHint(ctx);
 });
 
-bot.hears(/^🤝 Агент$/, async (ctx) => {
+bot.hears(replyKeyRegex('reply_agent'), async (ctx) => {
   await openAgentOfficeOrHint(ctx);
 });
 
-bot.hears(/^🔗 Цепочка$/, async (ctx) => {
+bot.hears(replyKeyRegex('reply_chain'), async (ctx) => {
   await showLoginChainPanel(ctx);
 });
 
-bot.hears(/^🛒 Магазин$/, async (ctx) => {
+bot.hears(replyKeyRegex('reply_shop'), async (ctx) => {
   getWallet(ctx.from.id);
-  const w = getWallet(ctx.from.id);
-  await ctx.reply(`🛒 **Магазин**\nТвій баланс: **${w.coins}** 🪙\nОбери товар:`, {
+  await ctx.reply(formatShopMessage(ctx.from.id), {
     parse_mode: 'Markdown',
-    ...shopKeyboard(),
+    ...shopKeyboard(ctx.from.id),
   });
 });
 
-bot.hears(/^👥 Склад$/, async (ctx) => {
+bot.hears(replyKeyRegex('reply_squad'), async (ctx) => {
   getWallet(ctx.from.id);
   await ctx.reply(formatSklad(ctx.from.id), { parse_mode: 'Markdown' });
 });
 
-bot.hears(/^🥅 Пенальті$/, async (ctx) => {
+bot.hears(replyKeyRegex('reply_penalty'), async (ctx) => {
   await startPenaltySeries(ctx);
 });
 
-bot.hears(/^🔄 Обмін гравцями$/, async (ctx) => {
+bot.hears(/^(💝 Підтримати розробника|💝 Support developer|💝 支持开发者)$/, async (ctx) => {
+  await ctx.reply(t(ctx.from.id, 'donate_intro'), {
+    parse_mode: 'Markdown',
+    ...donateKeyboard(ctx.from.id),
+  });
+});
+
+bot.hears(replyKeyRegex('reply_trade'), async (ctx) => {
   if (!transferExchangeEnabled) {
     await ctx.reply('Обмін гравцями зараз вимкнено.');
     return;
@@ -4319,19 +4670,17 @@ bot.action('sklad:open', async (ctx) => {
 
 bot.command('shop', async (ctx) => {
   getWallet(ctx.from.id);
-  const w = getWallet(ctx.from.id);
-  await ctx.reply(`🛒 **Магазин**\nТвій баланс: **${w.coins}** 🪙\nОбери товар:`, {
+  await ctx.reply(formatShopMessage(ctx.from.id), {
     parse_mode: 'Markdown',
-    ...shopKeyboard(),
+    ...shopKeyboard(ctx.from.id),
   });
 });
 
 bot.action('shop:open', async (ctx) => {
   await ctx.answerCbQuery();
-  const w = getWallet(ctx.from.id);
-  await ctx.reply(`🛒 **Магазин**\nТвій баланс: **${w.coins}** 🪙\nОбери товар:`, {
+  await ctx.reply(formatShopMessage(ctx.from.id), {
     parse_mode: 'Markdown',
-    ...shopKeyboard(),
+    ...shopKeyboard(ctx.from.id),
   });
 });
 
@@ -4417,6 +4766,96 @@ bot.action(/^shop:buy:([\w]+)$/, async (ctx) => {
 
 bot.action('shop:close', async (ctx) => {
   await ctx.answerCbQuery('Ок');
+});
+
+bot.action('donate:menu', async (ctx) => {
+  await ctx.answerCbQuery();
+  await ctx.reply(t(ctx.from.id, 'donate_intro'), {
+    parse_mode: 'Markdown',
+    ...donateKeyboard(ctx.from.id),
+  });
+});
+
+bot.action('donate:close', async (ctx) => {
+  await ctx.answerCbQuery('OK');
+});
+
+bot.action(/^donate:pay:(\d+)$/, async (ctx) => {
+  const amount = parseInt(ctx.match[1], 10);
+  await ctx.answerCbQuery();
+  if (!DONATE_AMOUNTS_USD.includes(amount)) return;
+  const userId = ctx.from.id;
+  await sendUsdInvoice(ctx, {
+    title: t(userId, 'donate_title', { amount }),
+    description: t(userId, 'donate_desc'),
+    payload: `donate:${amount}`,
+    amountUsd: amount,
+  });
+});
+
+bot.action(/^shop:usd:([\w]+)$/, async (ctx) => {
+  const packId = ctx.match[1];
+  const pack = SHOP_PREMIUM_PACKS.find((p) => p.id === packId);
+  await ctx.answerCbQuery();
+  if (!pack) return;
+  const userId = ctx.from.id;
+  await sendUsdInvoice(ctx, {
+    title: t(userId, 'pack_legends_title'),
+    description: t(userId, 'pack_legends_desc'),
+    payload: `premium:${packId}`,
+    amountUsd: pack.priceUsd,
+  });
+});
+
+bot.on('pre_checkout_query', async (ctx) => {
+  await ctx.answerPreCheckoutQuery(true);
+});
+
+bot.on('successful_payment', async (ctx) => {
+  const userId = ctx.from.id;
+  const payload = ctx.message.successful_payment.invoice_payload;
+
+  if (payload.startsWith('donate:')) {
+    await ctx.reply(t(userId, 'payment_thanks_donate'));
+    return;
+  }
+
+  if (payload.startsWith('premium:')) {
+    const packId = payload.slice('premium:'.length);
+    const pack = SHOP_PREMIUM_PACKS.find((p) => p.id === packId);
+    if (!pack) return;
+
+    const added = [];
+    const already = [];
+    for (const pid of pack.playerIds) {
+      const meta = getPlayerMeta(pid);
+      if (!meta) continue;
+      if (hasPlayer(userId, pid)) {
+        already.push(meta.name);
+      } else {
+        addPlayerToSquad(userId, pid);
+        added.push(meta.name);
+      }
+    }
+
+    if (added.length) {
+      await ctx.reply(
+        t(userId, 'payment_legends_received', { players: added.map((n) => `• ${n}`).join('\n') }),
+        { parse_mode: 'Markdown' }
+      );
+    }
+    if (already.length) {
+      const bonus = 150 * already.length;
+      addCoins(userId, bonus);
+      await ctx.reply(
+        t(userId, 'payment_legends_already', {
+          players: already.join(', '),
+          coins: bonus,
+        }),
+        { parse_mode: 'Markdown' }
+      );
+    }
+  }
 });
 
 bot.action(/^tr:ofr:([\w]+)$/, async (ctx) => {
@@ -4929,7 +5368,7 @@ bot.command('pvp_contact', async (ctx) => {
       'Після натискання **📱** Telegram передасть номер **боту** для PvP за телефоном (`/pvp …`).',
     {
       parse_mode: 'Markdown',
-      ...bottomMenuReplyKeyboard({ prependContactRequest: true }),
+      ...bottomMenuReplyKeyboard({ userId: ctx.from.id, prependContactRequest: true }),
     }
   );
 });
